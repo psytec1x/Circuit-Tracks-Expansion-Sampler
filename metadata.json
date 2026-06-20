@@ -1,0 +1,6 @@
+{
+  "name": "Circuit Tracks Sample Expansion",
+  "description": "Companion and expansion app for Novation Circuit Tracks, providing 4 custom synced sample tracks with Web Audio effects and WebMIDI sync.",
+  "requestFramePermissions": ["midi", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
