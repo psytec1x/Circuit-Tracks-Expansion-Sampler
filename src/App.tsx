@@ -10,6 +10,7 @@ import { User as FirebaseUser } from 'firebase/auth';
 import { Music, Sliders, Cable, Sparkles, HelpCircle, Volume2 } from 'lucide-react';
 import { GridSampler } from './components/GridSampler';
 import { NovationComponents } from './components/NovationComponents';
+import { HeaderVisualizer } from './components/HeaderVisualizer';
 
 const DEFAULT_EFFECTS: EffectParams = {
   volume: 0.8,
@@ -40,6 +41,8 @@ const DEFAULT_EFFECTS: EffectParams = {
   eqLow: 0,
   eqMid: 0,
   eqHigh: 0,
+  syncActive: false,
+  trackBpm: 120,
 };
 
 export default function App() {
@@ -105,8 +108,14 @@ export default function App() {
       setMidiState((prev) => ({ ...prev, currentBpm: bpm, isClockSynced: true }));
     });
 
-    audioEngine.setMidiDevicesCallback((inputs, outputs) => {
-      setMidiState((prev) => ({ ...prev, inputs, outputs }));
+    audioEngine.setMidiDevicesCallback((inputs, outputs, selectedInputId, selectedOutputId) => {
+      setMidiState((prev) => ({
+        ...prev,
+        inputs,
+        outputs,
+        selectedInputId: prev.selectedInputId || selectedInputId,
+        selectedOutputId: prev.selectedOutputId || selectedOutputId,
+      }));
     });
 
     audioEngine.setPlaybackStateCallback((playing) => {
@@ -169,10 +178,11 @@ export default function App() {
   };
 
   const handleUploadSample = async (trackId: TrackId, file: File) => {
-    try {
-      let storageUrl: string | undefined = undefined;
+    let storageUrl: string | undefined = undefined;
+    let uploadFailed = false;
 
-      if (currentUser) {
+    if (currentUser) {
+      try {
         const { ref, uploadBytes, getDownloadURL } = await import('firebase/storage');
         const { storage } = await import('./firebase');
         
@@ -182,8 +192,13 @@ export default function App() {
 
         const snapshot = await uploadBytes(storageRef, file);
         storageUrl = await getDownloadURL(snapshot.ref);
+      } catch (storageErr) {
+        console.error("Firebase Storage Upload failed, using offline playback:", storageErr);
+        uploadFailed = true;
       }
+    }
 
+    try {
       const metadata = await audioEngine.setTrackSample(trackId, file);
       
       if (storageUrl) {
@@ -207,9 +222,13 @@ export default function App() {
           audioBuffer: buffer,
         }
       }));
+
+      if (uploadFailed) {
+        console.warn("Sample wurde lokal erfolgreich geladen, aber Cloud-Speicher war nicht erreichbar.");
+      }
     } catch (err) {
       console.error(err);
-      alert("Fehler beim Dekodieren oder Hochladen des WAV-Samples.");
+      alert("Fehler beim Dekodieren des WAV-Samples.");
     }
   };
 
@@ -264,6 +283,13 @@ export default function App() {
   const handleTogglePlayback = () => {
     audioEngine.init(); // Warmup context if not initialized
     audioEngine.togglePlayback();
+  };
+
+  const handleSyncAllTracks = () => {
+    const currentBpm = midiState.currentBpm;
+    for (const trackId of [0, 1, 2, 3] as TrackId[]) {
+      handleUpdateEffects(trackId, { syncActive: true, trackBpm: currentBpm });
+    }
   };
 
   // Restores tracks config states from loaded Cloud Preset
@@ -328,6 +354,9 @@ export default function App() {
               </p>
             </div>
           </div>
+
+          {/* Real-time Oscilloscope/Spectrum Visualatizer */}
+          <HeaderVisualizer isPlaying={midiState.isPlaying} />
 
           <div className="flex items-center gap-4">
             {/* Global Master Volume Slider */}
@@ -417,6 +446,7 @@ export default function App() {
           syncMode={midiState.syncMode}
           onChangeSyncMode={handleSelectSyncMode}
           onChangeBpm={handleChangeMasterBpm}
+          onSyncAllTracks={handleSyncAllTracks}
         />
 
         {/* Conditionally Render Selected Page Dashboard */}

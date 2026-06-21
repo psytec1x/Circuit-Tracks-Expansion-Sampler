@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import { TrackId, EffectParams, SampleMetadata } from '../types';
 import { WaveformDisplay } from './WaveformDisplay';
 import { Trash2, Volume2, Music, UploadCloud, Play, Square, Circle, Mic, Repeat } from 'lucide-react';
+import { audioEngine } from '../audioEngine';
 
 interface TrackCardProps {
   trackId: TrackId;
@@ -389,6 +390,67 @@ export const TrackCard: React.FC<TrackCardProps> = ({
               {beats === 4 ? '1 Bar' : beats === 8 ? '2 Bars' : beats === 16 ? '4 Bars' : `${beats}B`}
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* BPM & Sync section */}
+      <div className="mb-3.5 bg-slate-900/30 border border-slate-800/40 rounded-lg p-2.5 flex flex-col gap-2" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <span className="text-[9px] font-bold font-mono text-slate-500 uppercase tracking-wider">TEMPO / SYNC</span>
+          {effects.syncActive && (
+            <span className="text-[8px] font-mono font-bold text-cyan-400 bg-cyan-500/10 px-1 py-0.5 rounded leading-none border border-cyan-500/20">
+              {(audioEngine.calculatedBpm / (effects.trackBpm || 120)).toFixed(2)}x Speed
+            </span>
+          )}
+        </div>
+        
+        <div className="flex gap-2 items-center">
+          {/* Track original BPM adjuster */}
+          <div className="flex-1 flex items-center justify-between gap-1 bg-slate-950 p-1 border border-slate-800/80 rounded-md">
+            <button
+              onClick={() => {
+                const current = effects.trackBpm || 120;
+                onUpdateEffects({ trackBpm: Math.max(40, Math.round((current - 1) * 10) / 10) });
+              }}
+              className="px-1.5 py-0.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded text-[10px] font-bold text-slate-400 hover:text-slate-200 transition-colors cursor-pointer select-none"
+              title="-1 Original-BPM"
+            >
+              -
+            </button>
+            <div className="flex flex-col items-center flex-1 leading-none">
+              <span className="text-[10px] font-bold font-mono text-slate-200">
+                {(effects.trackBpm || 120).toFixed(1)}
+              </span>
+              <span className="text-[7px] font-mono font-bold text-slate-500 uppercase text-center mt-0.5">Track BPM</span>
+            </div>
+            <button
+              onClick={() => {
+                const current = effects.trackBpm || 120;
+                onUpdateEffects({ trackBpm: Math.min(260, Math.round((current + 1) * 10) / 10) });
+              }}
+              className="px-1.5 py-0.5 bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded text-[10px] font-bold text-slate-400 hover:text-slate-200 transition-colors cursor-pointer select-none"
+              title="+1 Original-BPM"
+            >
+              +
+            </button>
+          </div>
+
+          {/* Sync status trigger */}
+          <button
+            onClick={() => {
+              const newSyncActive = !effects.syncActive;
+              onUpdateEffects({ syncActive: newSyncActive });
+            }}
+            className={`px-3 py-1.5 rounded-md font-mono font-bold text-[10px] tracking-wider transition-all duration-250 cursor-pointer flex flex-col items-center justify-center leading-none select-none h-[32px] min-w-[54px] ${
+              effects.syncActive
+                ? 'bg-cyan-500 text-slate-950 font-black shadow-md shadow-cyan-500/25 border border-cyan-400/30'
+                : 'bg-slate-950 border border-slate-800 text-slate-400 hover:text-cyan-400 hover:border-cyan-500/30'
+            }`}
+            title="Spur an das Master-Tempo angleichen / dehnen"
+          >
+            <span className="text-[7px] uppercase tracking-widest block font-bold leading-none mb-0.5">BPM</span>
+            <span className="leading-none">SYNC</span>
+          </button>
         </div>
       </div>
 

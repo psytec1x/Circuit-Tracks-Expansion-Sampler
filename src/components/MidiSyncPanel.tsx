@@ -18,6 +18,7 @@ interface MidiSyncPanelProps {
   syncMode: 'master' | 'slave';
   onChangeSyncMode: (mode: 'master' | 'slave') => void;
   onChangeBpm: (bpm: number) => void;
+  onSyncAllTracks?: () => void;
 }
 
 export const MidiSyncPanel: React.FC<MidiSyncPanelProps> = ({
@@ -34,6 +35,7 @@ export const MidiSyncPanel: React.FC<MidiSyncPanelProps> = ({
   syncMode,
   onChangeSyncMode,
   onChangeBpm,
+  onSyncAllTracks,
 }) => {
   const [pulse, setPulse] = useState(false);
   const [showConfig, setShowConfig] = useState(true);
@@ -124,6 +126,18 @@ export const MidiSyncPanel: React.FC<MidiSyncPanelProps> = ({
               }`}
             />
           </div>
+
+          {/* Global Tracks Sync Button */}
+          {onSyncAllTracks && (
+            <button
+              onClick={onSyncAllTracks}
+              className="flex items-center gap-1 bg-slate-900 hover:bg-cyan-500 hover:text-slate-950 border border-slate-800 hover:border-cyan-400 font-bold px-3 py-2 rounded-lg text-xs transition-all cursor-pointer ml-3 font-mono text-cyan-400 select-none shadow-sm"
+              title="Alle Spuren an das aktuelle Master-Tempo synchronisieren"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              SYNC ALL
+            </button>
+          )}
         </div>
 
         {/* Sync Mode Selection [Master / Slave] */}

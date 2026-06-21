@@ -30,6 +30,8 @@ const DEFAULT_EFFECTS: EffectParams = {
   eqLow: 0,
   eqMid: 0,
   eqHigh: 0,
+  syncActive: false,
+  trackBpm: 120,
 };
 
 class AudioEngine {
@@ -57,6 +59,7 @@ class AudioEngine {
       reverbNode: ConvolverNode;
       reverbDryGain: GainNode;
       reverbWetGain: GainNode;
+      analyserNode: AnalyserNode;
       
       effects: EffectParams;
       startTime: number; // For keeping track of elapsed play time
@@ -67,6 +70,7 @@ class AudioEngine {
 
   // Master output elements
   private masterGain: GainNode | null = null;
+  private masterAnalyser: AnalyserNode | null = null;
   private masterVolume: number = 0.9;
   private reverbImpulseBuffer: AudioBuffer | null = null;
 
@@ -80,12 +84,12 @@ class AudioEngine {
   private midiClockTicks: number = 0;
   private lastMidiClockTime: number = 0;
   private midiClockIntervals: number[] = [];
-  private calculatedBpm: number = 120;
+  public calculatedBpm: number = 120;
   private isPlaying: boolean = false;
   
   // Callbacks for updating React state
   private onBpmChangeCallback: ((bpm: number) => void) | null = null;
-  private onMidiDeviceListChangeCallback: ((inputs: any[], outputs: any[]) => void) | null = null;
+  private onMidiDeviceListChangeCallback: ((inputs: any[], outputs: any[], selectedInputId: string | null, selectedOutputId: string | null) => void) | null = null;
   private onPlaybackStateChangeCallback: ((playing: boolean) => void) | null = null;
   private onTrackProgressCallback: ((trackId: TrackId, progress: number) => void) | null = null;
 
@@ -111,7 +115,13 @@ class AudioEngine {
     // Create master gain
     this.masterGain = this.ctx.createGain();
     this.masterGain.gain.setValueAtTime(this.masterVolume, this.ctx.currentTime);
-    this.masterGain.connect(this.ctx.destination);
+    
+    // Create master analyser
+    this.masterAnalyser = this.ctx.createAnalyser();
+    this.masterAnalyser.fftSize = 256;
+    
+    this.masterGain.connect(this.masterAnalyser);
+    this.masterAnalyser.connect(this.ctx.destination);
     
     // Create standard reverb impulse buffer
     this.reverbImpulseBuffer = this.generateReverbImpulse(1.5, 3.0);
@@ -241,6 +251,11 @@ class AudioEngine {
     delayDryGain.connect(postDelayNode);
     delayWetGain.connect(postDelayNode);
 
+    // Create Analyser for track
+    const analyserNode = ctx.createAnalyser();
+    analyserNode.fftSize = 256;
+    postDelayNode.connect(analyserNode);
+
     // Reverb Split
     postDelayNode.connect(reverbDryGain);
     postDelayNode.connect(reverbNode);
@@ -274,6 +289,7 @@ class AudioEngine {
       reverbNode,
       reverbDryGain,
       reverbWetGain,
+      analyserNode,
       effects: { ...DEFAULT_EFFECTS },
       startTime: 0,
       offset: 0,
@@ -393,6 +409,14 @@ class AudioEngine {
     
     // Reset offset & stop current playback
     this.stopTrack(trackId);
+
+    // Auto-estimate Original Sample BPM based on duration and syncBeats
+    const beats = this.trackSyncBeats[trackId] || 4;
+    let estimatedBpm = Math.round((60 * beats / buffer.duration) * 10) / 10;
+    if (estimatedBpm < 40 || estimatedBpm > 260) {
+      estimatedBpm = 120;
+    }
+    track.effects.trackBpm = estimatedBpm;
   }
 
   public async deleteTrackSample(trackId: TrackId) {
@@ -470,6 +494,24 @@ class AudioEngine {
     if (track.eqHighNode) {
       track.eqHighNode.gain.setTargetAtTime(eff.eqHigh, t, 0.02);
     }
+
+    // 8. Live playback rate updates for active source nodes
+    if (track.sourceNode) {
+      let desiredRate = 1.0;
+      if (eff.syncActive && eff.trackBpm) {
+        desiredRate = this.calculatedBpm / eff.trackBpm;
+      }
+      try {
+        const currentRate = track.sourceNode.playbackRate.value || 1.0;
+        if (Math.abs(currentRate - desiredRate) > 0.001 && desiredRate > 0.1) {
+          const pos = (t - track.startTime) * currentRate;
+          track.startTime = t - pos / desiredRate;
+          track.sourceNode.playbackRate.setTargetAtTime(desiredRate, t, 0.05);
+        }
+      } catch (e) {
+        console.warn("Failed live playbackRate adjust on active sourceNode:", e);
+      }
+    }
   }
 
   // Trigger specific sample track
@@ -500,11 +542,18 @@ class AudioEngine {
       sourceNode.loopEnd = endOffset;
     }
 
+    // Adjust playbackRate depending on Sync mode
+    let rate = 1.0;
+    if (track.effects.syncActive && track.effects.trackBpm) {
+      rate = this.calculatedBpm / track.effects.trackBpm;
+    }
+    sourceNode.playbackRate.value = rate;
+
     // Trigger play
     const schedTime = time > 0 ? time : ctx.currentTime;
     sourceNode.start(schedTime, startOffset);
     track.sourceNode = sourceNode;
-    track.startTime = schedTime - startOffset;
+    track.startTime = schedTime - startOffset / rate;
   }
 
   public stopTrack(trackId: TrackId) {
@@ -608,10 +657,6 @@ class AudioEngine {
       });
     });
 
-    if (this.onMidiDeviceListChangeCallback) {
-      this.onMidiDeviceListChangeCallback(inputs, outputs);
-    }
-
     // Automatically connect to "Circuit" or "Circuit Tracks" if detected and none chosen
     if (!this.selectedInput && inputs.length > 0) {
       const circuitInput = inputs.find(d => d.name.toLowerCase().includes('circuit'));
@@ -629,6 +674,15 @@ class AudioEngine {
       } else {
         this.selectMidiOutput(outputs[0].id);
       }
+    }
+
+    if (this.onMidiDeviceListChangeCallback) {
+      this.onMidiDeviceListChangeCallback(
+        inputs,
+        outputs,
+        this.selectedInput ? this.selectedInput.id : null,
+        this.selectedOutput ? this.selectedOutput.id : null
+      );
     }
   }
 
@@ -649,6 +703,9 @@ class AudioEngine {
     if (port) {
       this.selectedInput = port;
       port.onmidimessage = (event) => this.handleMidiMessage(event);
+      this.midiClockIntervals = [];
+      this.lastMidiClockTime = 0;
+      this.midiClockTicks = 0;
       console.log(`MIDI Connected to input: ${port.name}`);
     }
   }
@@ -692,6 +749,32 @@ class AudioEngine {
     }
     this.syncDelayTimesToBpm();
     
+    // Iterate over each track and update the live playback rate for the new master BPM:
+    if (this.tracks) {
+      const t = this.ctx ? this.ctx.currentTime : 0;
+      for (const trackIdStr of ['0', '1', '2', '3']) {
+        const trackId = parseInt(trackIdStr) as TrackId;
+        const track = this.tracks[trackId];
+        const eff = track.effects;
+        if (track.sourceNode) {
+          let desiredRate = 1.0;
+          if (eff.syncActive && eff.trackBpm) {
+            desiredRate = this.calculatedBpm / eff.trackBpm;
+          }
+          try {
+            const currentRate = track.sourceNode.playbackRate.value || 1.0;
+            if (this.ctx && Math.abs(currentRate - desiredRate) > 0.001 && desiredRate > 0.1) {
+              const pos = (t - track.startTime) * currentRate;
+              track.startTime = t - pos / desiredRate;
+              track.sourceNode.playbackRate.setTargetAtTime(desiredRate, t, 0.05);
+            }
+          } catch (e) {
+            // silent
+          }
+        }
+      }
+    }
+    
     // If master mode is active, restart the master clock timer to align/apply the new BPM immediately!
     if (this.isPlaying && this.midiSyncMode === 'master') {
       this.startMasterClock();
@@ -723,6 +806,10 @@ class AudioEngine {
 
       const now = performance.now();
       if (now >= nextTickTime) {
+        // Prevent high-frequency catch-up clock bursts if browser is throttled
+        if (now - nextTickTime > tickIntervalMs * 2) {
+          nextTickTime = now;
+        }
         // Send MIDI CLOCK 0xF8
         this.sendMidiRealTimeMessage(0xF8);
         nextTickTime += tickIntervalMs;
@@ -757,6 +844,8 @@ class AudioEngine {
     else if (status === 0xFA) {
       console.log("MIDI START received from Circuit Tracks");
       this.midiClockTicks = 0;
+      this.midiClockIntervals = []; // Clear intervals for fresh calculations!
+      this.lastMidiClockTime = 0;
       this.isMidiSynced = true;
       this.playAll();
     }
@@ -787,20 +876,23 @@ class AudioEngine {
           this.midiClockIntervals.shift(); // keep sliding window of last 24 ticks (1 quarter note)
         }
         
-        // Calculate average clock interval
-        const sum = this.midiClockIntervals.reduce((acc, val) => acc + val, 0);
-        const avgIntervalMs = sum / this.midiClockIntervals.length;
-        
-        // BPM Calculation: BPM = 60 / (averageTickMs * 24 / 1000) = 2500 / avgIntervalMs
-        const newBpm = Math.round((25000 / avgIntervalMs) * 10) / 100; // 2 decimals accuracy
-        if (Math.abs(newBpm - this.calculatedBpm) > 0.05 && newBpm > 40 && newBpm < 260) {
-          this.calculatedBpm = newBpm;
-          if (this.onBpmChangeCallback) {
-            this.onBpmChangeCallback(this.calculatedBpm);
-          }
+        // Only calculate BPM if we received enough ticks to prevent wild startup swings
+        if (this.midiClockIntervals.length >= 12) {
+          // Calculate average clock interval
+          const sum = this.midiClockIntervals.reduce((acc, val) => acc + val, 0);
+          const avgIntervalMs = sum / this.midiClockIntervals.length;
           
-          // Dynamically adjust Delay Times if they are synced to MIDI tempo!
-          this.syncDelayTimesToBpm();
+          // BPM Calculation: BPM = 60 / (averageTickMs * 24 / 1000) = 2500 / avgIntervalMs
+          const newBpm = Math.round((25000 / avgIntervalMs) * 10) / 100; // 2 decimals accuracy
+          if (Math.abs(newBpm - this.calculatedBpm) > 0.05 && newBpm > 40 && newBpm < 260) {
+            this.calculatedBpm = newBpm;
+            if (this.onBpmChangeCallback) {
+              this.onBpmChangeCallback(this.calculatedBpm);
+            }
+            
+            // Dynamically adjust Delay Times if they are synced to MIDI tempo!
+            this.syncDelayTimesToBpm();
+          }
         }
       }
     }
@@ -810,7 +902,8 @@ class AudioEngine {
 
     // Rigid Synchronization: At beat boundaries, we make sure loops stay completely aligned
     // 24 ticks = 1 beat, 96 ticks = 1 bar (4 beats)
-    if (this.isPlaying && this.isMidiSynced && this.tracks) {
+    // Avoid double-triggering right on start (when midiClockTicks is 0)
+    if (this.isPlaying && this.isMidiSynced && this.tracks && this.midiClockTicks > 0) {
       for (const trackIdStr of ['0', '1', '2', '3']) {
         const trackId = parseInt(trackIdStr) as TrackId;
         const track = this.tracks[trackId];
@@ -855,7 +948,7 @@ class AudioEngine {
     this.onBpmChangeCallback = cb;
   }
 
-  public setMidiDevicesCallback(cb: (inputs: any[], outputs: any[]) => void) {
+  public setMidiDevicesCallback(cb: (inputs: any[], outputs: any[], selectedInputId: string | null, selectedOutputId: string | null) => void) {
     this.onMidiDeviceListChangeCallback = cb;
   }
 
@@ -885,6 +978,15 @@ class AudioEngine {
 
   public getMasterVolume(): number {
     return this.masterVolume;
+  }
+
+  public getMasterAnalyser(): AnalyserNode | null {
+    return this.masterAnalyser;
+  }
+
+  public getTrackAnalyser(trackId: TrackId): AnalyserNode | null {
+    if (!this.tracks) return null;
+    return this.tracks[trackId].analyserNode;
   }
 
   public setMasterVolume(volume: number) {
@@ -927,7 +1029,12 @@ class AudioEngine {
             const endOffset = track.effects.trimEnd * duration;
             const playLength = endOffset - startOffset;
             
-            let elapsed = (now - track.startTime) % playLength;
+            let rate = 1.0;
+            if (track.effects.syncActive && track.effects.trackBpm) {
+              rate = this.calculatedBpm / track.effects.trackBpm;
+            }
+            
+            let elapsed = ((now - track.startTime) * rate) % playLength;
             if (elapsed < 0) elapsed = 0;
             
             const progress = (startOffset + elapsed) / duration;

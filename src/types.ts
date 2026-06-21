@@ -34,6 +34,10 @@ export interface EffectParams {
   eqLow: number;           // -24 to +12 dB
   eqMid: number;           // -24 to +12 dB
   eqHigh: number;          // -24 to +12 dB
+
+  // BPM Synchronization
+  syncActive: boolean;
+  trackBpm: number;
 }
 
 export interface SampleMetadata {
